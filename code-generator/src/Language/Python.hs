@@ -472,25 +472,37 @@ instance Node Variation where
                     (sformat ("List[Variation_" % int % "]") ref) $ do
                         "return self._get_list() # type: ignore"
 
-        A.Explicit met -> do
-            out $ pyClass "Variation" ix "Explicit" $ do
-                "cv_arg: TypeAlias = bytes"
-                fmt ("cv_explicit_type: TypeAlias = " % stext) $ case met of
-                    Nothing                  -> "None"
-                    Just A.ReservedExpansion -> "ReservedExpansion"
-                    Just A.SpecialPurpose    -> "SpecialPurpose"
-                ""
-                let arg2 = sformat ("Variation_" % int % ".cv_arg") ix
+        A.Explicit n met -> do
+            (bc, et, mRef) <- case met of
+                Nothing -> pure ("ExplicitRegular", "None", Nothing)
+                Just A.ReservedExpansion -> pure
+                    ("ExplicitRegular", "ReservedExpansion", Nothing)
+                Just A.SpecialPurpose -> pure
+                    ("ExplicitRegular", "SpecialPurpose", Nothing)
+                Just (A.ExplicitVariation var) -> do
+                    ref <- walk var
+                    pure ("ExplicitVariation", "ExplicitVariation", Just ref)
+            out $ pyClass "Variation" ix bc $ do
+                fmt ("cv_len_bytes: TypeAlias = " % int) (coerce n :: Int)
+                fmt ("cv_explicit_type: TypeAlias = " % stext) et
+                let arg = case mRef of
+                        Nothing  -> "bytes"
+                        Just ref -> sformat ("Variation_" % int % ".cv_arg") ref
                     rv = sformat ("Variation_" % int) ix
+                fmt ("cv_arg: TypeAlias = " % stext) arg
+                ""
                 "@classmethod"
-                pyFunc "create" ["cls", "arg: " <> quote arg2] (quote rv) $ do
+                pyFunc "create" ["cls", "arg: " <> quote arg] (quote rv) $ do
                     "return cls._create(arg) # type: ignore"
                 ""
                 "@classmethod"
                 pyFunc "parse" ["cls", "bs: Bits"] (parseRv rv) $ do
                     "return cls._parse(bs) # type: ignore"
 
-        A.Compound lst -> do
+        A.Compound mn lst -> do
+            out $ case mn of
+                Nothing -> "cv_fspec_bytes = None"
+                Just n  -> fmt ("cv_fspec_bytes = " % int) (coerce n :: Int)
             refList <- forM lst $ \case
                 Nothing -> pure "None"
                 Just i -> sformat ("NonSpare_" % int) <$> walk i
@@ -994,101 +1006,10 @@ instance Node Uap where
 
 instance Node Expansion where
     focus = lExpansion
-    node ix (Expansion mn lst) = do
-        refList <- forM lst $ \case
-            Nothing -> pure "None"
-            Just nsp -> sformat ("NonSpare_" % int) <$> walk nsp
-        refDict <- forM (catMaybes lst) $ \case
-            nsp@(A.NonSpare name _ _ _) -> (name,) <$> walk nsp
+    node ix (Expansion var) = do
+        ref <- walk var
         out $ pyClass "Expansion" ix "Expansion" $ do
-            "cv_arg = TypedDict('cv_arg', {"
-            indent $ forM_ refDict $ \(name, ref) -> do
-                fmt (stext % ": NonSpare_" % int % ".cv_arg,")
-                    (quote $ coerce name) ref
-            "}, total=False)"
-            fmt ("cv_type = " % stext) $ case mn of
-                Nothing -> sformat ("(FspecFx, " % int % ")")
-                    (fspecMaxBytes lst)
-                Just n -> sformat ("(FspecFixed, " % int % ")")
-                    (coerce n :: Int)
-            fmt ("cv_items_list = " % stext) (fmtList "[" "]" id refList)
-            do
-                let f (A.ItemName name, i) = sformat
-                        (stext % ": NonSpare_" % int) (quote name) i
-                fmt ("cv_items_dict = " % stext) (fmtList "{" "}" f refDict)
-            ""
-            case refDict of
-                [] -> pure ()
-                [(name', ref)] -> do
-                    let name = quote $ coerce name'
-                        arg = sformat ("key : Literal[" % stext % "]") name
-                        rv = sformat ("Type[NonSpare_" % int % "]") ref
-                        rv2 = sformat ("'Expansion_" % int % "'") ix
-                    "@classmethod"
-                    pyFunc "spec" ["cls", arg] rv $ do
-                        "return cls._spec(key)"
-                    ""
-                    pyFunc "get_item" ["self", arg] ("Optional[" <> rv <> "]") $ do
-                        "return self._get_item(key)"
-                    ""
-                    let arg2 = sformat ("val : NonSpare_" % int % ".cv_arg")
-                            ref
-                    pyFunc "set_item" ["self", arg, arg2] rv2 $ do
-                        "return self._set_item(key, val)"
-                    ""
-                    pyFunc "del_item" ["self", arg] rv2 $ do
-                        "return self._del_item(key)"
-                _ -> do
-                    forM_ refDict $ \(name', ref) -> do
-                        let name = quote $ coerce name'
-                            arg = sformat ("key : Literal[" % stext % "]") name
-                            rv = sformat ("Type[NonSpare_" % int % "]") ref
-                        "@overload"
-                        "@classmethod"
-                        pyFunc "spec" ["cls", arg] rv $ do
-                            "..."
-                    "@classmethod"
-                    let f1 (a, _) = sformat ("Literal[" % stext % "]")
-                            (quote $ coerce a)
-                        arg = sformat("key : Union" % stext)
-                            (fmtList "[" "]" f1 refDict)
-                    pyFunc "spec" ["cls", arg] "Any" $ do
-                        "return cls._spec(key)"
-                    ""
-                    -- get_item
-                    forM_ refDict $ \(name, ref) -> do
-                        "@overload"
-                        let arg2 = sformat ("Literal[" % stext % "]")
-                                (quote $ coerce name)
-                            rv2 = sformat ("Optional[NonSpare_" % int % "]") ref
-                        pyFunc "get_item" ["self", "key : " <> arg2] rv2 $ do
-                            "..."
-                    pyFunc "get_item" ["self", "key : Any"] "Any" $ do
-                        "return self._get_item(key)"
-                    ""
-                    -- set_item
-                    forM_ refDict $ \(name, ref) -> do
-                        "@overload"
-                        let key = sformat ("Literal[" % stext % "]")
-                                (quote $ coerce name)
-                            arg2 = sformat ("NonSpare_" % int % ".cv_arg") ref
-                            rv2 = quote $ sformat ("Expansion_" % int) ix
-                        pyFunc "set_item" [ "self" , "key : " <> key
-                            , "val : " <> arg2] rv2 $ do
-                                "..."
-                    pyFunc "set_item" ["self", "key : Any", "val : Any"] "Any" $ do
-                        "return self._set_item(key, val)"
-                    ""
-                    -- del_item
-                    forM_ refDict $ \(name, _ref) -> do
-                        "@overload"
-                        let key = sformat ("Literal[" % stext % "]")
-                                (quote $ coerce name)
-                            rv2 = quote $ sformat ("Expansion_" % int) ix
-                        pyFunc "del_item" [ "self" , "key : " <> key] rv2 $ do
-                                "..."
-                    pyFunc "del_item" ["self", "key : Any"] "Any" $ do
-                        "return self._del_item(key)"
+            fmt ("cv_variation: TypeAlias = Variation_" % int) ref
             ""
             do
                 let arg2 = sformat ("Expansion_" % int % ".cv_arg") ix
@@ -1213,3 +1134,4 @@ mkCode isTestSpecs asRef asDate cgVer specs' = render "    " "\n" $ do
     db = enumDb dbSet
 
     (asterixRefs, _, blocks) = runRWS (mapM walk specs) db dbSet
+

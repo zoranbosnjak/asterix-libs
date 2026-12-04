@@ -170,18 +170,28 @@ instance Node Variation where
                               ("('GRepetitiveRegular " % int % ")") (coerce n :: Int)
                           A.RepetitiveFx -> "'GRepetitiveFx"
             pure $ sformat ("'GRepetitive " % stext % " TVariation" % int) rt' ref
-        A.Explicit et -> do
-            pure $ sformat ("'GExplicit " % stext) $ case et of
-                Nothing                  -> "'Nothing"
-                Just A.ReservedExpansion -> "('Just 'GReservedExpansion)"
-                Just A.SpecialPurpose    -> "('Just 'GSpecialPurpose)"
-        A.Compound lst -> do
+        A.Explicit n et -> do
+            let sn = coerce n :: Int
+            sformat ("'GExplicit " % int % " " % stext) sn <$> case et of
+                Nothing                  -> pure "'Nothing"
+                Just A.ReservedExpansion -> pure "('Just 'GReservedExpansion)"
+                Just A.SpecialPurpose    -> pure "('Just 'GSpecialPurpose)"
+                Just (A.ExplicitVariation var2) -> do
+                    ref <- walk var2
+                    pure $ sformat
+                        ("('Just ('GExplicitVariation TVariation" % int % "))")
+                        ref
+        A.Compound mn lst -> do
+            let smn = case mn of
+                    Nothing -> "'Nothing"
+                    Just n  -> sformat ("('Just " % int % ")") (coerce n :: Int)
             refs <- forM lst $ \case
                 Nothing -> pure "'Nothing"
                 Just nsp -> do
                     ref <- walk nsp
                     pure $ sformat ("'Just TNonSpare" % int) ref
-            pure $ sformat ("'GCompound " % stext)
+            pure $ sformat ("'GCompound " % stext % " " % stext)
+                smn
                 (fmtList "'[ " "]" id refs)
 
 instance Node Item where
@@ -248,18 +258,9 @@ instance Node Uap where
 
 instance Node Expansion where
     focus = lExpansion
-    node ix (Expansion mn lst) = hsType "TExpansion" ix $ do
-        refs <- forM lst $ \case
-            Nothing -> pure "'Nothing"
-            Just nsp -> do
-                ref <- walk nsp
-                pure $ sformat ("'Just TNonSpare" % int) ref
-        let sn = case mn of
-                Nothing -> "'Nothing"
-                Just n  -> sformat ("('Just " % int % ")") (coerce n :: Int)
-        pure $ sformat ("'GExpansion " % stext % " " % stext)
-            sn
-            (fmtList "'[ " "]" id refs)
+    node ix (Expansion var) = hsType "TExpansion" ix $ do
+        ref <- walk var
+        pure $ sformat ("'GExpansion TVariation" % int) ref
 
 instance Node Asterix where
     focus = lAsterix
@@ -350,3 +351,4 @@ mkCode isTestSpecs asRef asDate cgVer specs' = render "    " "\n" $ do
     db = enumDb dbSet
 
     (asterixRefs, _, blocks) = runRWS (mapM walk specs) db dbSet
+

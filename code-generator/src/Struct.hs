@@ -50,7 +50,7 @@ newtype Record = Record [UapItem]
 
 type Uap = A.Uap Record
 
-data Expansion = Expansion (Maybe A.ByteSize) [Maybe NonSpare]
+newtype Expansion = Expansion Variation
     deriving (Generic, Eq, Ord, Show)
 
 data Asterix
@@ -118,10 +118,16 @@ deriveVariationM = \case
             A.RepetitiveFx        -> modify (<> octetOffset 1) -- FX bit
         byteAligned "repetitive (post)"
         pure $ A.Repetitive rt var2
-    A.Explicit t -> do
+    A.Explicit n met -> do
         byteAligned "explicit (pre)"
-        pure $ A.Explicit t
-    A.Compound lst -> do
+        A.Explicit n <$> case met of
+            Nothing -> pure Nothing
+            Just et -> Just <$> case et of
+                A.ReservedExpansion -> pure A.ReservedExpansion
+                A.SpecialPurpose    -> pure A.SpecialPurpose
+                A.ExplicitVariation var -> do
+                    A.ExplicitVariation <$> deriveVariationM var
+    A.Compound mn lst -> do
         byteAligned "compound (pre)"
         items <- forM lst $ \i -> do
             byteAligned "compound (pre subitem)"
@@ -131,7 +137,7 @@ deriveVariationM = \case
             byteAligned "compound (post subitem)"
             pure result
         byteAligned "compound (post)"
-        pure $ A.Compound items
+        pure $ A.Compound mn items
 
 -- A.Item name title rule doc -> do
 deriveNonSpareM  :: A.NonSpare o -> State OctetOffset NonSpare
@@ -161,8 +167,8 @@ deriveAsterix :: A.Asterix -> Asterix
 deriveAsterix = \case
     A.AsterixBasic (A.Basic cat _title edition _date _preamb catalogue uap) ->
         AsterixBasic cat edition (deriveUap catalogue uap)
-    A.AsterixExpansion (A.Expansion cat _title edition _date fspecSize items) ->
-        AsterixExpansion cat edition (deriveExpansion fspecSize items)
+    A.AsterixExpansion (A.Expansion cat _title edition _date _preamb var) ->
+        AsterixExpansion cat edition (deriveExpansion var)
   where
     deriveUap :: [A.NonSpare ()] -> A.Uap [A.UapItem A.ItemName] -> Uap
     deriveUap catalogue = fmap getRecord
@@ -178,8 +184,8 @@ deriveAsterix = \case
             A.NonSpare iName _ _ _ -> bool Nothing (Just i) (iName == name)
         getRecord :: [A.UapItem A.ItemName] -> Record
         getRecord lst = Record $ fmap (fmap getItem) lst
-    deriveExpansion :: Maybe A.ByteSize -> [Maybe (A.NonSpare ())] -> Expansion
-    deriveExpansion mn items = Expansion mn (fmap (fmap deriveNonSpare) items)
+    deriveExpansion :: A.Variation () -> Expansion
+    deriveExpansion var = Expansion $ evalState (deriveVariationM var) mempty
 
 -- | 'AsterixDb' - Asterix database is a collection of all components, without
 -- duplications (the same definitions can be reused). For example,
@@ -271,8 +277,12 @@ saveVariation var = do
         A.Group _o lst       -> mapM_ saveItem lst
         A.Extended lst       -> mapM_ saveItem (catMaybes lst)
         A.Repetitive _t v    -> saveVariation v
-        A.Explicit _t        -> pure ()
-        A.Compound lst       -> mapM_ saveNonSpare (catMaybes lst)
+        A.Explicit _n met    -> case met of
+            Nothing                         -> pure ()
+            Just A.ReservedExpansion        -> pure ()
+            Just A.SpecialPurpose           -> pure ()
+            Just (A.ExplicitVariation var2) -> saveVariation var2
+        A.Compound _mn lst   -> mapM_ saveNonSpare (catMaybes lst)
 
 saveNonSpare :: NonSpare -> State (AsterixDb Set) ()
 saveNonSpare nsp@(A.NonSpare _name _title rule _doc) = do
@@ -300,9 +310,9 @@ saveRecord x@(Record lst) = do
     mapM_ saveUapItem lst
 
 saveExpansion :: Expansion -> State (AsterixDb Set) ()
-saveExpansion x@(Expansion _n lst) = do
+saveExpansion x@(Expansion var) = do
     dbInsert lExpansion x
-    mapM_ (mapM_ saveNonSpare) lst
+    saveVariation var
 
 saveUap :: Uap -> State (AsterixDb Set) ()
 saveUap uap = do

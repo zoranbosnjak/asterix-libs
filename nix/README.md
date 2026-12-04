@@ -19,8 +19,8 @@ nix-shell -p niv --run "niv update nixpkgs -b release-..."
 # nix-env -i nix-prefetch-scripts
 nix-prefetch-git https://github.com/zoranbosnjak/asterix-specs.git > nix/aspecs.json
 # or
-hsh=...
-nix-prefetch-git --rev ${hsh} https://github.com/zoranbosnjak/asterix-specs.git \
+rev=... # complete hash is required
+nix-prefetch-git --rev ${rev} https://github.com/zoranbosnjak/asterix-specs.git \
     > nix/aspecs.json
 ```
 
@@ -30,7 +30,7 @@ nix-prefetch-git --rev ${hsh} https://github.com/zoranbosnjak/asterix-specs.git 
 file directly. For example.
 
 ```bash
-hsh=...
-cabal2nix --revision ${hsh} https://github.com/user/proj.git > nix/proj.nix
+rev=... # complete hash is required
+cabal2nix --revision ${rev} https://github.com/user/proj.git > nix/proj.nix
 ```
 

@@ -425,7 +425,8 @@ data ParsingStore var rv nsp item rec exp = ParsingStore
     -- Repetitive consumes actual bits + list of variations
     , psRepetitive :: Bits -> [var] -> var
     -- Explicit consumes all bits + data bits (all bits except first octet)
-    , psExplicit   :: Bits -> Bits -> var
+    -- in case of nested variation, it also stores that
+    , psExplicit   :: Bits -> Bits -> Maybe var -> var
     -- Compound consumes (raw fspec, raw items, items)
     , psCompound   :: Bits -> Bits -> [Maybe nsp] -> var
 
@@ -637,18 +638,29 @@ parseVariation sch = ask >>= \env -> case sch of
             parseFx >>= \case
                 False -> pure [x]
                 True -> (:) <$> pure x <*> goFx
-    GExplicit _met -> do
+    GExplicit sn met -> do
         o1 <- get
-        n <- parseWord8 "parse Explicit size"
+        n <- byteStringToNum @Int <$> parseBytes "parse Explicit size" sn
         o2 <- get
         _ <- case n of
             0 -> parsingError "unexpected size of explicit item"
-            _ -> parseBytes "parse Explicit data" (fromIntegral $ pred n)
+            _ -> parseBytes "parse Explicit data" (n - sn)
         o3 <- get
         let b1 = Bits (envInput env) o1 (coerce $ o3 - o1)
             b2 = Bits (envInput env) o2 (coerce $ o3 - o2)
-        pure $ psExplicit (envStore env) b1 b2
-    GCompound lst -> do
+        nestedVar <- case met of
+            Nothing -> pure Nothing
+            Just GSpecialPurpose -> pure Nothing
+            Just GReservedExpansion -> pure Nothing
+            Just (GExplicitVariation svar) -> do
+                put o2
+                var <- parseVariation svar
+                o3' <- get
+                unless (o3' == o3) $ parsingError "parse Explicit var size mismatch"
+                pure (Just var)
+        pure $ psExplicit (envStore env) b1 b2 nestedVar
+    GCompound mn lst -> do
+        undefined {-
         o1 <- get
         fspec <- parseFspec StrictParsing (length lst)
         o2 <- get
@@ -666,6 +678,7 @@ parseVariation sch = ask >>= \env -> case sch of
             | otherwise = case spec of
                 Nothing  -> parsingError "FX bit set for non-defined item"
                 Just nsp -> ((:) . Just <$> parseNonSpare nsp) <*> go xs
+        -}
 
 -- | Parse RuleVariation.
 parseRuleVariation :: VRule VVariation
@@ -844,7 +857,8 @@ parseRecordsTry mMaxDepth schs = do
 
 -- | Parse Expansion.
 parseExpansion :: VExpansion -> ParsingM pm a b c d e exp exp
-parseExpansion (GExpansion mn lst) = ask >>= \env -> do
+parseExpansion (GExpansion var) = ask >>= \env -> do
+    undefined {-
     o1 <- get
     fspec <- case mn of
         Nothing -> parseFspec StrictParsing (length lst)
@@ -865,6 +879,7 @@ parseExpansion (GExpansion mn lst) = ask >>= \env -> do
         | otherwise = case spec of
             Nothing  -> parsingError "FX bit set for non-defined item"
             Just nsp -> ((:) . Just <$> parseNonSpare nsp) <*> go xs
+    -}
 
 -- | Parse ByteString to RawDatablock and the remaining ByteString.
 parseRawDatablock :: ByteString -> Either ParsingError (RawDatablock, ByteString)
