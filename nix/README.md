@@ -9,7 +9,7 @@ Run commands in project base (outside of `nix/`) directory.
 nix-shell -p niv --run "niv init"
 
 # update packages
-nix-shell -p niv --run "niv update nixpkgs -b master"
+nix-shell -p niv --run "niv update nixpkgs"
 nix-shell -p niv --run "niv update nixpkgs -b release-..."
 ```
 
