@@ -247,13 +247,13 @@ items
                 raw
 
     071 "Explicit None"
-        explicit
+        explicit 1
 
     072 "Explicit RE"
-        explicit re
+        explicit 1 re
 
     073 "Explicit SP"
-        explicit sp
+        explicit 1 sp
 
     091 "Compound With One Element"
         compound

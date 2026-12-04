@@ -61,11 +61,13 @@ tests = testGroup "Asterix"
     , testCase "testExplicit3a" testExplicit3a
     , testCase "testExplicit3b" testExplicit3b
     , testCase "testExplicit3c" testExplicit3c
+    , testCase "testExplicit4" testExplicit4
     , testCase "testCompound0" testCompound0
     , testCase "testCompoundFspecError" testCompoundFspecError
     , testCase "testCompound1" testCompound1
     , testCase "testCompoundSet" testCompoundSet
     , testCase "testCompoundDel" testCompoundDel
+    , testCase "testCompound2" testCompound2
     , testCase "testRecordEmpty" testRecordEmpty
     , testCase "testRecord0RFS" testRecord0RFS
     , testCase "testRecord1RFS" testRecord1RFS
@@ -627,6 +629,24 @@ testExplicit3c = do
     assertUint 2 i2
     assertEqual "i3" True (isNothing i3)
 
+testExplicit4 :: Assertion
+testExplicit4 = do
+    let r :: Record (RecordOf Cat_006_1_0)
+        r = record
+            ( item @"010" 0x0102
+           *: item @"071" (explicit $ unhexlify "1111")
+           *: item @"072" (explicit $ unhexlify "2222")
+           *: item @"073" (explicit $ unhexlify "3333")
+           *: item @"074" 0x44
+           *: nil )
+    assertUnparse "f801020311110004222200000533330000000544" r
+    let act = parseRecord (schema @(RecordOf Cat_006_1_0) Proxy)
+        bs = toByteString $ unparse @SBuilder r
+        result = parse @StrictParsing act bs
+    ur2 <- either (assertFailure . show) pure result
+    let r2 :: Record (RecordOf Cat_006_1_0) = Record ur2
+    assertEqual "readback" (unparse @Bits r) (unparse r2)
+
 testCompound0 :: Assertion
 testCompound0 = do
     let bs = unhexlify "0100"
@@ -726,6 +746,24 @@ testCompoundDel = do
         varRef = getVariation obj13
         var = delItem @"I2" (getVariation obj123)
     assertEqual "delItem" (unparse @Bits varRef) (unparse var)
+
+testCompound2 :: Assertion
+testCompound2 = do
+    let r :: Record (RecordOf Cat_006_1_0)
+        r = record
+            ( item @"010" 0x0102
+           *: item @"091" (compound nil)
+           *: item @"092" (compound ( item @"I1" 0x01 *: item @"I2" 0x02 *: nil))
+           *: item @"093" (compound ( item @"I1" 0x03 *: item @"I2" 0x04 *: nil))
+           *: item @"094" (compound ( item @"I1" 0x05 *: item @"I2" 0x06 *: nil))
+           *: nil )
+    assertUnparse "87c0010200a00102a00304a0000506" r
+    let act = parseRecord (schema @(RecordOf Cat_006_1_0) Proxy)
+        bs = toByteString $ unparse @SBuilder r
+        result = parse @StrictParsing act bs
+    ur2 <- either (assertFailure . show) pure result
+    let r2 :: Record (RecordOf Cat_006_1_0) = Record ur2
+    assertEqual "readback" (unparse @Bits r) (unparse r2)
 
 testRecordEmpty :: Assertion
 testRecordEmpty = do

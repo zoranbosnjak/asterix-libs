@@ -76,10 +76,8 @@ data URecord = URecord
     } deriving Show
 
 -- | Untyped expansion.
-data UExpansion = UExpansion
-    { uExpUnparse :: SBuilder
-    , uExpItems   :: [Maybe UNonSpare]
-    } deriving Show
+newtype UExpansion = UExpansion { unUExpansion :: UVariation }
+    deriving Show
 
 -- | In case of multiple uaps, we keep UAP name in addition to the record.
 data UDatablock = UDatablock
@@ -127,7 +125,7 @@ instance IsEmpty
         _                    -> intError
 
 instance IsEmpty
-    (NonSpare ('GNonSpare name title ('GContextFree ('GCompound lst))))
+    (NonSpare ('GNonSpare name title ('GContextFree ('GCompound mn lst))))
   where
     isEmpty (NonSpare (UNonSpare (URuleVar var))) = case var of
         UCompound _bld lst -> null $ catMaybes lst
@@ -171,11 +169,7 @@ instance Unparsing Bits URecord where
         . uRecUnparse
 
 instance Unparsing Bits UExpansion where
-    unparse
-        = byteStringToBits
-        . builderToByteStringSlow
-        . sbData
-        . uExpUnparse
+    unparse = unparse . unUExpansion
 
 instance Unparsing Bits UDatablock where
     unparse
@@ -224,7 +218,7 @@ instance Unparsing SBuilder URecord where
     unparse = uRecUnparse
 
 instance Unparsing SBuilder UExpansion where
-    unparse = uExpUnparse
+    unparse = bitsToSBuilder . unparse
 
 instance Unparsing SBuilder UDatablock where
     unparse = uDatablockUnparse
@@ -282,6 +276,24 @@ instance
                 Variation (UGroup lst) -> lst
                 _                      -> intError
         in Variation $ UGroup (x : xs)
+
+instance
+    ( KnownNat n
+    , Num (Variation t)
+    ) => Num (Variation ('GExplicit n ('Just ('GExplicitVariation t)))) where
+    a + b = fromInteger (unparseToNum a + unparseToNum b)
+    a * b = fromInteger (unparseToNum a * unparseToNum b)
+    abs = fromInteger . abs . unparseToNum
+    signum = fromInteger . signum . unparseToNum
+    negate = fromInteger . negate . unparseToNum
+    fromInteger i =
+        let var = fromInteger @(Variation t) i
+            s = unparse var
+            n = fromIntegral (natVal @n Proxy)
+            nb = numBytes $ bitsSize s
+            ln = integerToBits 0 (n*8) (fromIntegral $ n + nb)
+            sb = bitsToSBuilder ln <> bitsToSBuilder s
+        in Variation $ UExplicit sb s
 
 instance
     ( Num (Variation t)
@@ -366,8 +378,7 @@ parsingStore = ParsingStore
         (bitsToSBuilder rawFspec <> bitsToSBuilder rawItems) items
 
     -- expansion
-    , psExpansion = \rawFspec rawItems items -> UExpansion
-        (bitsToSBuilder rawFspec <> bitsToSBuilder rawItems) items
+    , psExpansion = UExpansion
     }
 
 -- | ParsingM with some type parameters instantiated.
@@ -966,27 +977,25 @@ instance
     repetitive = item . repetitive
         @(Item ('GItem ('GNonSpare name2 title ('GContextFree var))))
 
+rebuildExplicit :: Int -> Bits -> SBuilder
+rebuildExplicit n s = bitsToSBuilder siz <> bitsToSBuilder s
+  where
+    nb = numBytes $ bitsSize s
+    siz = integerToBits 0 (n*8) (fromIntegral $ n + nb)
+
 -- | 'explicit' function is overloaded for different output types
 class MkExplicit t2 t1 where
     explicit :: t1 -> t2
 
 instance
-    ( Unparsing SBuilder t1
-    , Unparsing Bits t1
-    ) => MkExplicit (Variation var) t1
+    ( Unparsing Bits t1
+    , KnownNat n
+    ) => MkExplicit (Variation ('GExplicit n met)) t1
   where
-    explicit val = Variation $ UExplicit bld s where
-        s :: Bits
+    explicit val = Variation $ UExplicit (rebuildExplicit n s) s
+      where
         s = unparse val
-
-        nBytes :: Int
-        nBytes = numBytes $ bitsSize s
-
-        n :: SBuilder
-        n = bitsToSBuilder $ integerToBits 0 8 (succ $ fromIntegral nBytes)
-
-        bld :: SBuilder
-        bld = n <> unparse val
+        n = fromIntegral $ natVal @n Proxy
 
 instance
     ( MkExplicit (Variation var) t1
@@ -1119,22 +1128,28 @@ instance
 class MkCompound t ts1 where
     compound :: HList ts1 -> t
 
-rebuildCompound :: Unparsing Bits a => [Maybe a] -> SBuilder
-rebuildCompound items = mkFspecFx (fmap isJust items)
+rebuildCompound :: Unparsing Bits a => Maybe Int -> [Maybe a] -> SBuilder
+rebuildCompound mn items = fxbits
     <> mconcat (bitsToSBuilder . unparse <$> catMaybes items)
+  where
+    fxbits :: SBuilder
+    fxbits = case mn of
+        Nothing     -> mkFspecFx (fmap isJust items)
+        Just nBytes -> mkFspecFixed nBytes (fmap isJust items)
 
 instance
     ( CCompound ts2 ts1
     , NoDuplicates ts1 ~ ts1
     , AllDefinedCompound ts2 ts1 ~ ts1
-    ) => MkCompound (Variation ('GCompound ts2)) ts1 where
+    , Schema mn (Maybe Int)
+    ) => MkCompound (Variation ('GCompound mn ts2)) ts1 where
     compound lst1 = Variation $ UCompound bld items where
         items :: [Maybe UNonSpare]
         items = compoundConstruct @ts2 @(AllDefinedCompound ts2 (NoDuplicates ts1))
             Proxy lst1
 
         bld :: SBuilder
-        bld = rebuildCompound items
+        bld = rebuildCompound (schema @mn Proxy) items
 
 instance
     ( MkCompound (Variation var) ts1
@@ -1389,28 +1404,19 @@ record lst = Record $ URecord bld items
     bld = rebuildRecord items
 
 -- Expansion construction
+-- Remark: It would be possible to generalize 'expansion' to any
+-- inner variation (not just Compound), by creating a typeclass.
+-- But this is not used in practice, so a simple function is sufficient.
 
--- | Expansion constructor function.
+-- | Expansion constructor, when the inner variation is 'Compound'
 expansion :: forall mn ts2 ts1.
-    ( CCompound ts2 ts1
-    , NoDuplicates ts1 ~ ts1
+    ( NoDuplicates ts1 ~ ts1
     , AllDefinedCompound ts2 ts1 ~ ts1
+    , CCompound ts2 ts1
     , Schema mn (Maybe Int)
-    ) => HList ts1 -> Expansion ('GExpansion mn ts2)
-expansion lst1 = Expansion $ UExpansion bld items
-  where
-    items :: [Maybe UNonSpare]
-    items = compoundConstruct @ts2 @(AllDefinedCompound ts2 (NoDuplicates ts1))
-        Proxy lst1
-
-    fxbits :: SBuilder
-    fxbits = case schema @mn Proxy of
-        Nothing     -> mkFspecFx (fmap isJust items)
-        Just nBytes -> mkFspecFixed nBytes (fmap isJust items)
-
-    bld :: SBuilder
-    bld = fxbits
-        <> mconcat (bitsToSBuilder . unparse <$> catMaybes items)
+    ) => HList ts1 -> Expansion ('GExpansion ('GCompound mn ts2))
+expansion lst1 = case compound @(Variation ('GCompound mn ts2)) lst1 of
+    Variation v -> Expansion $ UExpansion v
 
 -- Datablock construction
 
@@ -1746,16 +1752,16 @@ getRepetitiveItems (Variation var) = case var of
     _                    -> intError
 
 -- | Extract explicit data 'Bits'.
-getExplicitData :: Variation ('GExplicit mt) -> Bits
+getExplicitData :: Variation ('GExplicit n mt) -> Bits
 getExplicitData (Variation var) = case var of
     UExplicit _bld val -> val
     _                  -> intError
 
 -- | Extract compound subitem by typelevel name.
-getCompoundItem :: forall name lst. -- t lst ix.
+getCompoundItem :: forall name mn lst.
     ( KnownNat (LookupCompound name lst)
-    ) => Variation ('GCompound lst)
-        -> Maybe (NonSpare ('GCompound lst ~> name))
+    ) => Variation ('GCompound mn lst)
+        -> Maybe (NonSpare ('GCompound mn lst ~> name))
 getCompoundItem (Variation var) = case var of
     UCompound _bld lst ->
         let n = fromIntegral $ natVal (Proxy @(LookupCompound name lst))
@@ -1763,30 +1769,32 @@ getCompoundItem (Variation var) = case var of
     _ -> intError
 
 -- | Set compound subitem by typelevel name.
-setCompoundItem :: forall name lst.
+setCompoundItem :: forall name mn lst.
     ( KnownNat (LookupCompound name lst)
-    ) => NonSpare ('GCompound lst ~> name) -> Variation ('GCompound lst)
-        -> Variation ('GCompound lst)
+    , Schema mn (Maybe Int)
+    ) => NonSpare ('GCompound mn lst ~> name) -> Variation ('GCompound mn lst)
+        -> Variation ('GCompound mn lst)
 setCompoundItem (NonSpare nsp) (Variation var) = case var of
     UCompound _bld lst1 ->
         -- replace element in a list and rebuild
         let n = fromIntegral $ natVal (Proxy @(LookupCompound name lst))
             (a, b) = splitAt n lst1
             lst2 = a <> [Just nsp] <> drop 1 b
-            bld = rebuildCompound lst2
+            bld = rebuildCompound (schema @mn Proxy) lst2
         in Variation (UCompound bld lst2)
     _ -> intError
 
 -- | Del compound subitem by typelevel name.
-delCompoundItem :: forall name lst.
+delCompoundItem :: forall name mn lst.
     ( KnownNat (LookupCompound name lst)
-    ) => Variation ('GCompound lst) -> Variation ('GCompound lst)
+    , Schema mn (Maybe Int)
+    ) => Variation ('GCompound mn lst) -> Variation ('GCompound mn lst)
 delCompoundItem (Variation var) = case var of
     UCompound _bld lst1 ->
         let n = fromIntegral $ natVal (Proxy @(LookupCompound name lst))
             (a, b) = splitAt n lst1
             lst2 = a <> [Nothing] <> drop 1 b
-            bld = rebuildCompound lst2
+            bld = rebuildCompound (schema @mn Proxy) lst2
         in Variation (UCompound bld lst2)
     _ -> intError
 
@@ -1844,16 +1852,6 @@ getRfsItem (Record (URecord _bld lst)) = mconcat $ fmap f lst
             guard $ frn == frnRequired
             pure $ NonSpare nsp
 
--- | Get Expansion subitems by typelevel name.
-getExpansionItem :: forall name mn lst.
-    ( KnownNat (LookupCompound name lst)
-    ) => Expansion ('GExpansion mn lst)
-        -> Maybe (NonSpare ('GExpansion mn lst ~> name))
-getExpansionItem (Expansion (UExpansion _bld lst))
-    = NonSpare <$> (lst !! n)
-  where
-    n = fromIntegral (natVal (Proxy @(LookupCompound name lst)))
-
 -- Item access overloaded functions
 
 -- | 'getItem' name overloading.
@@ -1885,16 +1883,35 @@ instance
     getItem = getExtendedItem @name
 
 instance
-    ( nsp ~ 'GCompound lst ~> name
+    ( nsp ~ 'GCompound mn lst ~> name
     , KnownNat (LookupCompound name lst)
-    ) => GetItem name (Variation ('GCompound lst)) (Maybe (NonSpare nsp)) where
+    ) => GetItem name (Variation ('GCompound mn lst)) (Maybe (NonSpare nsp)) where
     getItem = getCompoundItem @name
 
 instance
-    ( nsp ~ 'GExpansion mn lst ~> name
+    ( nsp ~ 'GGroup o lst ~> name
+    , KnownNat (LookupGroup name lst)
+    ) => GetItem name (Expansion ('GExpansion ('GGroup o lst))) (NonSpare nsp)
+  where
+    getItem = getItem @name @(Variation ('GGroup o lst))
+        . Variation . unUExpansion . unExpansion
+
+instance
+    ( nsp ~ 'GExtended lst ~> name
+    , KnownNat (LookupExtended name lst)
+    ) => GetItem name (Expansion ('GExpansion ('GExtended lst))) (Maybe (NonSpare nsp))
+  where
+    getItem = getItem @name @(Variation ('GExtended lst))
+        . Variation . unUExpansion . unExpansion
+
+instance
+    ( nsp ~ 'GCompound mn lst ~> name
     , KnownNat (LookupCompound name lst)
-    ) => GetItem name (Expansion ('GExpansion mn lst)) (Maybe (NonSpare nsp)) where
-    getItem = getExpansionItem @name
+    ) => GetItem name (Expansion ('GExpansion ('GCompound mn lst)))
+        (Maybe (NonSpare nsp))
+  where
+    getItem = getItem @name @(Variation ('GCompound mn lst))
+        . Variation . unUExpansion . unExpansion
 
 -- | 'getSpares' name overloading.
 class GetSpares t where
@@ -1936,10 +1953,11 @@ instance
     setItem = setRecordItem @name
 
 instance
-    ( nsp ~ 'GCompound lst ~> name
+    ( nsp ~ 'GCompound mn lst ~> name
     , KnownNat (LookupCompound name lst)
-    ) => SetItem name (Variation ('GCompound lst)) (NonSpare nsp) where
-    setItem = setCompoundItem @name
+    , Schema mn (Maybe Int)
+    ) => SetItem name (Variation ('GCompound mn lst)) (NonSpare nsp) where
+    setItem = setCompoundItem @name @mn
 
 -- | Helper function to setItem conditionally.
 maybeSetItem :: forall name parent child.
@@ -1959,10 +1977,11 @@ instance
     delItem = delRecordItem @name
 
 instance
-    ( var ~ 'GCompound lst
+    ( var ~ 'GCompound mn lst
     , KnownNat (LookupCompound name lst)
+    , Schema mn (Maybe Int)
     ) => DelItem name (Variation var) where
-    delItem = delCompoundItem @name
+    delItem = delCompoundItem @name @mn
 
 -- | Helper function to manipulate extended subitem if present.
 class ExtModify name parent child | name parent -> child where

@@ -31,7 +31,19 @@ def populate_record(val: bool, Rec: Type[Record]) -> Record:
             rep_var = mk_var(Var.cv_variation)
             return Var.create([rep_var] * 10)
         elif issubclass(Var, Explicit):
-            return Var.create(b'')
+            ett = Var.cv_explicit_type
+            if ett is None:
+                return Var.create(b'')
+            et, var = get_args(ett)
+            if issubclass(et, ReservedExpansion):
+                return Var.create(b'')
+            elif issubclass(et, SpecialPurpose):
+                return Var.create(b'')
+            elif issubclass(et, ExplicitVariation):
+                assert var is not None
+                return Var.create(mk_var(var).unparse().to_bytes())
+            else:
+                raise Exception('Unexpected', et)
         elif issubclass(Var, Compound):
             d = {key: mk_nonspare(Nsp)
                  for (key, Nsp) in Var.cv_items_dict.items()}

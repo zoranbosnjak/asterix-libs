@@ -170,13 +170,14 @@ type TRepetitiveType = GRepetitiveType 'TypeLevel
 type VRepetitiveType = GRepetitiveType 'ValueLevel
 
 -- | Explicit type.
-data GExplicitType
+data GExplicitType (u :: Usecase)
     = GReservedExpansion
     | GSpecialPurpose
-    deriving Show
+    | GExplicitVariation (GVariation u)
+deriving instance Show (GExplicitType 'ValueLevel)
 
-type TExplicitType = GExplicitType
-type VExplicitType = GExplicitType
+type TExplicitType = GExplicitType 'TypeLevel
+type VExplicitType = GExplicitType 'ValueLevel
 
 -- | Variation.
 data GVariation (u :: Usecase)
@@ -184,8 +185,8 @@ data GVariation (u :: Usecase)
     | GGroup (GInt u) [GItem u] -- offset items
     | GExtended [Maybe (GItem u)]
     | GRepetitive (GRepetitiveType u) (GVariation u)
-    | GExplicit (Maybe GExplicitType)
-    | GCompound [Maybe (GNonSpare u)]
+    | GExplicit (GInt u) (Maybe (GExplicitType u))
+    | GCompound (Maybe (GInt u)) [Maybe (GNonSpare u)]
 deriving instance Show (GVariation 'ValueLevel)
 
 type TVariation = GVariation 'TypeLevel
@@ -249,7 +250,7 @@ type TDatablock = GDatablock 'TypeLevel
 type VDatablock = GDatablock 'ValueLevel
 
 -- | Expansion.
-data GExpansion (u :: Usecase) = GExpansion (Maybe (GInt u)) [Maybe (GNonSpare u)]
+newtype GExpansion (u :: Usecase) = GExpansion (GVariation u)
 deriving instance Show (GExpansion 'ValueLevel)
 
 type TExpansion = GExpansion 'TypeLevel
@@ -426,11 +427,16 @@ instance
 instance Schema 'GRepetitiveFx VRepetitiveType where
     schema _ = GRepetitiveFx
 
-instance Schema 'GReservedExpansion GExplicitType where
+instance Schema 'GReservedExpansion VExplicitType where
     schema _ = GReservedExpansion
 
-instance Schema 'GSpecialPurpose GExplicitType where
+instance Schema 'GSpecialPurpose VExplicitType where
     schema _ = GSpecialPurpose
+
+instance
+    ( Schema var VVariation
+    ) => Schema ('GExplicitVariation var) VExplicitType where
+    schema _ = GExplicitVariation (schema @var Proxy)
 
 instance
     ( Schema o Int8
@@ -460,14 +466,16 @@ instance
     schema _ = GRepetitive (schema @rt Proxy) (schema @var Proxy)
 
 instance
-    ( Schema met (Maybe GExplicitType)
-    ) => Schema ('GExplicit met) VVariation where
-    schema _ = GExplicit (schema @met Proxy)
+    ( Schema n Int
+    , Schema met (Maybe VExplicitType)
+    ) => Schema ('GExplicit n met) VVariation where
+    schema _ = GExplicit (schema @n Proxy) (schema @met Proxy)
 
 instance
-    ( Schema lst [Maybe VNonSpare]
-    ) => Schema ('GCompound lst) VVariation where
-    schema _ = GCompound (schema @lst Proxy)
+    ( Schema mn (Maybe Int)
+    , Schema lst [Maybe VNonSpare]
+    ) => Schema ('GCompound mn lst) VVariation where
+    schema _ = GCompound (schema @mn Proxy) (schema @lst Proxy)
 
 instance
     ( Schema name Text
@@ -530,10 +538,9 @@ instance
     schema _ = GDatablock (schema @cat Proxy) (schema @uap Proxy)
 
 instance
-    ( Schema mn (Maybe Int)
-    , Schema lst [Maybe VNonSpare]
-    ) => Schema ('GExpansion mn lst) VExpansion where
-    schema _ = GExpansion (schema @mn Proxy) (schema @lst Proxy)
+    ( Schema var VVariation
+    ) => Schema ('GExpansion var) VExpansion where
+    schema _ = GExpansion (schema @var Proxy)
 
 instance
     ( Schema a Int
@@ -730,7 +737,7 @@ type family (~>) t name where
         = Lookup name (PrependName (ItemNonSpares (FilterMaybe lst)))
     (~>) ('GRepetitive rt var) name
         = var ~> name
-    (~>) ('GCompound lst) name
+    (~>) ('GCompound mn lst) name
         = Lookup name (PrependName (FilterMaybe lst))
     (~>) ('GNonSpare pname title ('GContextFree ('GGroup o lst))) name
         = 'GGroup o lst ~> name
@@ -738,22 +745,22 @@ type family (~>) t name where
         = 'GExtended lst ~> name
     (~>) ('GNonSpare pname title ('GContextFree ('GRepetitive rt var))) name
         = 'GRepetitive rt var ~> name
-    (~>) ('GNonSpare pname title ('GContextFree ('GCompound lst))) name
-        = 'GCompound lst ~> name
+    (~>) ('GNonSpare pname title ('GContextFree ('GCompound mn lst))) name
+        = 'GCompound mn lst ~> name
     (~>) ('GRecord lst) name
         = Lookup name (PrependName (RecordNonSpares lst))
-    (~>) ('GExpansion mn lst) name
-        = Lookup name (PrependName (FilterMaybe lst))
+    (~>) ('GExpansion var) name
+        = var ~> name
     (~>) ('GAsterixBasic cat ed ('GUap ('GRecord lst))) name
         = Lookup name (PrependName (RecordNonSpares lst))
-    (~>) ('GAsterixExpansion cat ed ('GExpansion mn lst)) name
-        = 'GExpansion mn lst ~> name
-    (~>) k name = TypeError ('Text "Undefined argument: " :<>: ShowType k)
+    (~>) ('GAsterixExpansion cat ed ('GExpansion var)) name
+        = 'GExpansion var ~> name
+    (~>) k name = TypeError ('Text "Argument not defined: " :<>: ShowType k)
 
 -- | Extract dependent rule.
 type family DepRule2 lst ix where
     DepRule2 ('(ix1, t) ': ts) ix = If (ix1 == ix) t (DepRule2 ts ix)
-    DepRule2 t ix = TypeError ('Text "Undefined rule: " :<>: ShowType ix)
+    DepRule2 t ix = TypeError ('Text "Rule not defined: " :<>: ShowType ix)
 type family DepRule t ix where
     DepRule ('GNonSpare name title ('GDependent lst1 d lst2)) ix = DepRule2 lst2 ix
 

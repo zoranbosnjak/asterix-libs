@@ -19,6 +19,7 @@ mypy
 pytest
 
 # generate record samples
+python generate-samples.py --testspecs
 python generate-samples.py
 
 # monitor changes in .py files, check automatically on any change

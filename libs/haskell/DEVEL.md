@@ -31,6 +31,7 @@ find . | grep "\.hs" \
     | entr sh -c 'clear && date && runhaskell -Wall -isrc -itest test/Main.hs'
 
 # generate record samples
+runhaskell -Wall -isrc -itest generate-samples.hs --testspecs
 runhaskell -Wall -isrc -itest generate-samples.hs
 
 # build documentation

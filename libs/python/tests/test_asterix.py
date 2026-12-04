@@ -458,9 +458,9 @@ def test_explicit2() -> None:
     assert not isinstance(result, ValueError)
     (obj2, bs2) = result
     assert bs2.null()
-    i1 = obj2.get_item('I1')
+    i1 = obj2.variation.get_item('I1')
     assert i1 is not None
-    i2 = obj2.get_item('I2')
+    i2 = obj2.variation.get_item('I2')
     assert i2 is not None
     assert i1.as_uint() == 1
     assert i2.as_uint() == 2
@@ -490,9 +490,9 @@ def test_explicit3a() -> None:
     assert not isinstance(result3, ValueError)
     (obj3, bs3) = result3
     assert bs3.null()
-    i1 = obj3.get_item('I1')
-    i2 = obj3.get_item('I2')
-    i3 = obj3.get_item('I3')
+    i1 = obj3.variation.get_item('I1')
+    i2 = obj3.variation.get_item('I2')
+    i3 = obj3.variation.get_item('I3')
     assert i1 is not None
     assert i1.as_uint() == 1
     assert i2 is not None
@@ -525,9 +525,9 @@ def test_explicit3b() -> None:
     assert not isinstance(result3, ValueError)
     (obj3, bs3) = result3
     assert bs3.null()
-    i1 = obj3.get_item('I1')
-    i2 = obj3.get_item('I2')
-    i3 = obj3.get_item('I3')
+    i1 = obj3.variation.get_item('I1')
+    i2 = obj3.variation.get_item('I2')
+    i3 = obj3.variation.get_item('I3')
     assert i1 is not None
     assert i1.as_uint() == 1
     assert i2 is not None
@@ -559,14 +559,33 @@ def test_explicit3c() -> None:
     assert not isinstance(result3, ValueError)
     (obj3, bs3) = result3
     assert bs3.null()
-    i1 = obj3.get_item('I1')
-    i2 = obj3.get_item('I2')
-    i3 = obj3.get_item('I3')
+    i1 = obj3.variation.get_item('I1')
+    i2 = obj3.variation.get_item('I2')
+    i3 = obj3.variation.get_item('I3')
     assert i1 is not None
     assert i1.as_uint() == 1
     assert i2 is not None
     assert i2.as_uint() == 2
     assert i3 is None
+
+
+def test_explicit4() -> None:
+    Cat = Cat_006_1_0
+    r = Cat.cv_record.create({
+        '010': 0x0102,
+        '071': unhexlify("1111"),
+        '072': unhexlify("2222"),
+        '073': unhexlify("3333"),
+        '074': Cat.cv_record.spec('074').create(0x44),
+    })
+    s = "f801020311110004222200000533330000000544"
+    bs = Bits.from_bytes(unhexlify(s))
+    assert r.unparse() == bs
+    result = Cat.cv_record.parse(ParsingMode.StrictParsing, bs)
+    assert not isinstance(result, ValueError)
+    (rec2, bs2) = result
+    assert bs2.null()
+    assert r.unparse() == rec2.unparse()
 
 
 def test_compound0() -> None:
@@ -638,6 +657,25 @@ def test_compound_del() -> None:
     var13 = obj123.variation.del_item('I2')
     obj13 = T.create({'I1': 1, 'I3': 3})
     assert var13.unparse() == obj13.unparse()
+
+
+def test_compound2() -> None:
+    Cat = Cat_006_1_0
+    r = Cat.cv_record.create({
+        '010': 0x0102,
+        '091': {},
+        '092': {'I1': 0x01, 'I2': 0x02},
+        '093': {'I1': 0x03, 'I2': 0x04},
+        '094': {'I1': 0x05, 'I2': 0x06},
+    })
+    s = "87c0010200a00102a00304a0000506"
+    bs = Bits.from_bytes(unhexlify(s))
+    assert r.unparse() == bs
+    result = Cat.cv_record.parse(ParsingMode.StrictParsing, bs)
+    assert not isinstance(result, ValueError)
+    (rec2, bs2) = result
+    assert bs2.null()
+    assert r.unparse() == rec2.unparse()
 
 
 def test_record0() -> None:

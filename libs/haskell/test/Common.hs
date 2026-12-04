@@ -103,14 +103,17 @@ populateRecord val (GRecord schItems) = URecord bld items
                     let repLst2 = repVar NE.:| repLst1
                         repBld = rebuildRepetitiveFx repLst2
                     in URepetitive repBld (NE.toList repLst2)
-        GExplicit _met ->
-            let expBits = byteStringToBits mempty
-                expN = bitsToSBuilder $ integerToBits 0 8 1
-                expBld = expN <> bitsToSBuilder expBits
-            in UExplicit expBld expBits
-        GCompound lst ->
+        GExplicit n met -> UExplicit expBld expBits
+          where
+            expBld = rebuildExplicit n expBits
+            expBits = case met of
+                Nothing                        -> byteStringToBits mempty
+                Just GReservedExpansion        -> byteStringToBits mempty
+                Just GSpecialPurpose           -> byteStringToBits mempty
+                Just (GExplicitVariation svar) -> unparse $ goVar svar
+        GCompound mn lst ->
             let compItems = [fmap goNsp i | i <- lst]
-                compBld = rebuildCompound compItems
+                compBld = rebuildCompound mn compItems
             in UCompound compBld compItems
 
     goItem :: VItem -> UItem

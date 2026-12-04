@@ -339,6 +339,10 @@ class SpecialPurpose(ExplicitType):
     pass
 
 
+class ExplicitVariation(ExplicitType):
+    pass
+
+
 class BdsType:
     pass
 
@@ -953,16 +957,19 @@ class Repetitive(Variation):
 
 
 class Explicit(Variation):
-    cv_explicit_type: ClassVar[Optional[Type[ExplicitType]]]
+    cv_explicit_len_bytes: ClassVar[int]
+    cv_explicit_type: ClassVar[Optional[Tuple[Type[ExplicitType],
+                                              Optional[Type[Variation]]]]]
 
     def __init__(self, bs: Bits) -> None:
         self.bs = bs
 
     @classmethod
     def _parse(cls, bs: Bits) -> Union[ValueError, Tuple['Explicit', Bits]]:
-        if len(bs) < 8:
+        n = cls.cv_explicit_len_bytes * 8
+        if len(bs) < n:
             return ValueError('insufficient data, explicit size')
-        cnt = bs.take(8).to_uinteger() * 8
+        cnt = bs.take(n).to_uinteger() * 8
         if cnt == 0:
             return ValueError("Unexpected size of explicit item")
         if len(bs) < cnt:
@@ -974,7 +981,12 @@ class Explicit(Variation):
     def _create(cls, s: Any) -> 'Explicit':
         if isinstance(s, cls):
             return s
-        bs = Bits.from_uinteger(len(s) + 1, 0, 8)
+        if not isinstance(s, bytes):
+            Var = get_args(cls.cv_explicit_type)[1]
+            var = Var.create(s)
+            s = var.unparse().to_bytes()
+        n = cls.cv_explicit_len_bytes
+        bs = Bits.from_uinteger(len(s) + n, 0, n * 8)
         bs += Bits.from_bytes(s)
         return cls(bs)
 
@@ -1073,6 +1085,7 @@ def unparse_fspec(items_list: List[Optional[Type[NonSpare]]],
 
 
 class Compound(Variation):
+    cv_fspec_bytes: ClassVar[Optional[int]]
     cv_fspec_max_bytes: ClassVar[int]
     cv_items_list: ClassVar[List[Optional[Type[NonSpare]]]]
     cv_items_dict: ClassVar[Dict[str, Type[NonSpare]]]
@@ -1090,15 +1103,23 @@ class Compound(Variation):
 
     @classmethod
     def _parse(cls, bs: Bits) -> Union[ValueError, Tuple['Compound', Bits]]:
-        result = Fspec.parse(
-            ParsingMode.StrictParsing,
-            cls.cv_fspec_max_bytes,
-            bs)
-        if isinstance(result, ValueError):
-            return result
-        fspec, remaining = result
+        # FSPEC with FX
+        if cls.cv_fspec_bytes is None:
+            result1 = Fspec.parse(ParsingMode.StrictParsing,
+                                  cls.cv_fspec_max_bytes, bs)
+            if isinstance(result1, ValueError):
+                return result1
+            flags_bits, remaining = result1
+            flags = list(flags_bits)
+        # fixed FSPEC
+        else:
+            n = cls.cv_fspec_bytes * 8
+            if len(bs) < n:
+                return ValueError('insufficient data, compound FSPEC')
+            fspec, remaining = bs.split_at(n)
+            flags = list(fspec)
         items = {}
-        for (flag, nsp) in Fspec.iter_complete(fspec, cls.cv_items_list):
+        for (flag, nsp) in Fspec.iter_complete(flags, cls.cv_items_list):
             if not flag:
                 continue
             if nsp is None:
@@ -1116,9 +1137,38 @@ class Compound(Variation):
     def _create(cls, args: Dict[str, Any]) -> 'Compound':
         if isinstance(args, cls):
             return args
+        items: List[Tuple[str, NonSpare]] = []
         # remove None items from args
         args = {key: args[key] for key in args if args[key] is not None}
-        bs, items = unparse_fspec(cls.cv_items_list, args)
+        # FSPEC with FX
+        if cls.cv_fspec_bytes is None:
+            bs, items = unparse_fspec(cls.cv_items_list, args)
+        # fixed FSPEC
+        else:
+            n = cls.cv_fspec_bytes * 8
+            bs = Bits.from_bytes(b'')
+            cnt = 0
+            for i in cls.cv_items_list:
+                if not args:
+                    break
+                cnt += 1
+                if i is None:
+                    bs = bs.append_bit(False)
+                else:
+                    name = i.cv_name
+                    try:
+                        obj = i.create(args.pop(name))  # type: ignore
+                        bs = bs.append_bit(True)
+                        items.append((name, obj))
+                    except KeyError:
+                        bs = bs.append_bit(False)
+            if args:
+                raise ValueError('items error', args)
+            if cnt > n:
+                raise ValueError('fspec length too short')
+            while cnt < n:
+                cnt += 1
+                bs = bs.append_bit(False)
         for obj in items:
             bs += obj[1].unparse()
         return cls(bs, {name: obj for name, obj in items})
@@ -1553,119 +1603,26 @@ class UapMultiple(Uap):
             return ex
 
 
-class FspecType:
-    pass
-
-
-class FspecFixed(FspecType):
-    pass
-
-
-class FspecFx(FspecType):
-    pass
-
-
 class Expansion:
-    # in case of Fixed fspec, 'int' is the actual byte size,
-    # in case of Fx fspec, 'int' represents max_bytes
-    cv_type: ClassVar[Tuple[Union[Type[FspecFixed], Type[FspecFx]], int]]
-    cv_items_list: ClassVar[List[Optional[Type[NonSpare]]]]
-    cv_items_dict: ClassVar[Dict[str, Type[NonSpare]]]
+    cv_variation: ClassVar[Type[Variation]]
 
-    def __init__(self, bs: Bits, arg: Dict[str, NonSpare]) -> None:
-        self.bs = bs
+    def __init__(self, arg: Variation) -> None:
         self.arg = arg
 
     @classmethod
-    def _spec(cls, key: str) -> Type[NonSpare]:
-        return cls.cv_items_dict[key]
-
-    @classmethod
     def _parse(cls, bs: Bits) -> Union[ValueError, Tuple['Expansion', Bits]]:
-        a, b = cls.cv_type
-        if a == FspecFixed:
-            n = b * 8
-            if len(bs) < n:
-                return ValueError('insufficient data, expansion')
-            flags_bits, remaining = bs.split_at(n)
-            flags = list(flags_bits)
-        elif a == FspecFx:
-            result1 = Fspec.parse(ParsingMode.StrictParsing, b, bs)
-            if isinstance(result1, ValueError):
-                return result1
-            fspec, remaining = result1
-            flags = list(fspec)
-        else:
-            raise Exception('Unexpected cv_type', a)
-        items = {}
-        for (flag, nsp) in Fspec.iter_complete(flags, cls.cv_items_list):
-            if not flag:
-                continue
-            if nsp is None:
-                return ValueError('fx bit set for non-defined item')
-            result2 = nsp._parse(remaining)
-            if isinstance(result2, ValueError):
-                return result2
-            obj, remaining = result2
-            items[nsp.cv_name] = obj
-        n = len(bs)
-        m = len(remaining)
-        return (cls(bs.take(n - m), items), remaining)
+        result = cls.cv_variation._parse(bs)
+        if isinstance(result, ValueError):
+            return result
+        (var, rest) = result
+        return (cls(var), rest)
 
     @classmethod
-    def _create(cls, args: Dict[str, Any]) -> 'Expansion':
-        if isinstance(args, cls):
-            return args
-        a, b = cls.cv_type
-        if a == FspecFixed:
-            n = b * 8
-            bs = Bits.from_bytes(b'')
-            items: List[Tuple[str, NonSpare]] = []
-            cnt = 0
-            for i in cls.cv_items_list:
-                if not args:
-                    break
-                cnt += 1
-                if i is None:
-                    bs = bs.append_bit(False)
-                else:
-                    name = i.cv_name
-                    try:
-                        obj = i.create(args.pop(name))  # type: ignore
-                        bs = bs.append_bit(True)
-                        items.append((name, obj))
-                    except KeyError:
-                        bs = bs.append_bit(False)
-            if args:
-                raise ValueError('items error', args)
-            if cnt > n:
-                raise ValueError('fspec length too short')
-            while cnt < n:
-                cnt += 1
-                bs = bs.append_bit(False)
-        elif a == FspecFx:
-            bs, items = unparse_fspec(cls.cv_items_list, args)
-        else:
-            raise Exception('Unexpected cv_type', a)
-        for obj in items:
-            bs += obj[1].unparse()
-        return cls(bs, {name: obj for name, obj in items})
+    def _create(cls, arg: Any) -> 'Expansion':
+        return cls(cls.cv_variation.create(arg))  # type: ignore
 
     def unparse(self) -> Bits:
-        return self.bs
-
-    def _get_item(self, key: Any) -> Any:
-        return self.arg.get(key)
-
-    def _set_item(self, key: Any, val: Any) -> Any:
-        d = copy.deepcopy(self.arg)
-        d[key] = val
-        return self.__class__._create(d)
-
-    def _del_item(self, key: Any) -> Any:
-        d = copy.deepcopy(self.arg)
-        d.pop(key, None)
-        return self.__class__._create(d)
+        return self.arg.unparse()
 
 
 class AstSpec:

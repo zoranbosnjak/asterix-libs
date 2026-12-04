@@ -120,7 +120,7 @@ import qualified Data.Map                  as Map
 import qualified Data.Map.Merge.Lazy       as Map
 import           Data.Maybe
 import           Data.Proxy
-import           Data.String               as S
+import qualified Data.String               as S
 import           Data.Text                 (Text)
 import           Data.Word
 import           GHC.Stack
@@ -447,11 +447,7 @@ data ParsingStore var rv nsp item rec exp = ParsingStore
         -> rec
 
     -- expansion
-    , psExpansion ::
-        Bits            -- raw fspec
-        -> Bits         -- raw items
-        -> [Maybe nsp]  -- items
-        -> exp
+    , psExpansion :: var -> exp
     }
 
 -- | Parsing environment.
@@ -474,7 +470,7 @@ getRawRecords (RawDatablock bs) = BS.drop 3 bs
 
 -- | Parsing error text.
 newtype ParsingError = ParsingError Text
-    deriving (Show, IsString, Semigroup)
+    deriving (Show, S.IsString, Semigroup)
 
 -- | Parsing monad. It combines several effects, which are already
 -- provided by the RWST type from the 'mtl' library.
@@ -637,20 +633,23 @@ parseVariation sch = ask >>= \env -> case sch of
             parseFx >>= \case
                 False -> pure [x]
                 True -> (:) <$> pure x <*> goFx
-    GExplicit _met -> do
+    GExplicit sn _met -> do
         o1 <- get
-        n <- parseWord8 "parse Explicit size"
+        n <- byteStringToNum @Int <$> parseBytes "parse Explicit size" sn
         o2 <- get
         _ <- case n of
             0 -> parsingError "unexpected size of explicit item"
-            _ -> parseBytes "parse Explicit data" (fromIntegral $ pred n)
+            _ -> parseBytes "parse Explicit data" (n - sn)
         o3 <- get
         let b1 = Bits (envInput env) o1 (coerce $ o3 - o1)
             b2 = Bits (envInput env) o2 (coerce $ o3 - o2)
         pure $ psExplicit (envStore env) b1 b2
-    GCompound lst -> do
+    GCompound mn lst -> do
         o1 <- get
-        fspec <- parseFspec StrictParsing (length lst)
+        fspec <- case mn of
+            Nothing -> parseFspec StrictParsing (length lst)
+            Just n -> Fspec . mconcat . fmap word8ToBools . BS.unpack
+                <$> parseBytes "parse Compound" n
         o2 <- get
         items <- go $ zip (fspecBits fspec <> repeat False) lst
         o3 <- get
@@ -844,27 +843,9 @@ parseRecordsTry mMaxDepth schs = do
 
 -- | Parse Expansion.
 parseExpansion :: VExpansion -> ParsingM pm a b c d e exp exp
-parseExpansion (GExpansion mn lst) = ask >>= \env -> do
-    o1 <- get
-    fspec <- case mn of
-        Nothing -> parseFspec StrictParsing (length lst)
-        Just n -> Fspec . mconcat . fmap word8ToBools . BS.unpack
-            <$> parseBytes "parse Expansion" n
-    o2 <- get
-    items <- go $ zip (fspecBits fspec <> repeat False) lst
-    o3 <- get
-    let rawFspec = Bits (envInput env) o1 (coerce $ o2 - o1)
-        rawItems = Bits (envInput env) o2 (coerce $ o3 - o2)
-    pure $ psExpansion (envStore env) rawFspec rawItems items
-  where
-    go :: [(Bool, Maybe VNonSpare)]
-        -> ParsingM pm a b nsp d e f [Maybe nsp]
-    go [] = pure mempty
-    go ((flag, spec) : xs)
-        | not flag = (:) <$> pure Nothing <*> go xs
-        | otherwise = case spec of
-            Nothing  -> parsingError "FX bit set for non-defined item"
-            Just nsp -> ((:) . Just <$> parseNonSpare nsp) <*> go xs
+parseExpansion (GExpansion svar) = ask >>= \env -> do
+    var <- parseVariation svar
+    pure $ psExpansion (envStore env) var
 
 -- | Parse ByteString to RawDatablock and the remaining ByteString.
 parseRawDatablock :: ByteString -> Either ParsingError (RawDatablock, ByteString)

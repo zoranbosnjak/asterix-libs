@@ -506,7 +506,7 @@ assert remaining.null()
 # expecting the same 'ref' as the original
 assert ref.unparse() == ref_readback.unparse()
 # we have a structure back and we can extract the values
-result3 = ref_readback.get_item('CSN')
+result3 = ref_readback.variation.get_item('CSN')
 assert result3 is not None
 lst = result3.variation.get_list()
 assert len(lst) == 2
