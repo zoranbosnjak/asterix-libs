@@ -49,10 +49,12 @@ twine upload dist/*
 
 The `README.md` file contain examples, which can be extracted and tested.
 
+> Note: This is automatically performed during nix-build process.
+
 ```bash
 nix-shell
-entangled tangle                        # extract code snippets from README.md
-./readme-samples/run-samples.sh         # run all samples
+entangled tangle                    # extract code snippets from README.md
+./readme-samples/run-samples.sh     # run all samples
 
 exit # from nix-shell
 ```

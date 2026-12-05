@@ -10,6 +10,7 @@ let
     which
     stylish-haskell
     hlint
+    entangled
     # ...
   ];
 
@@ -44,17 +45,34 @@ let
 
   drv1 = haskellPackages.callCabal2nix "libasterix" ./. { };
 
-  drv = drv1.overrideDerivation (oldAttrs: {
+  # Need to extract dependencies from cabal and get proper ghcWithDeps.
+  # This is used in postCheck phase to test README samples.
+  cabalDeps = drv1.getCabalDeps;
+  haskellDeps = pkgs.lib.concatLists (
+    pkgs.lib.mapAttrsToList
+      (name: deps:
+        if pkgs.lib.hasSuffix "HaskellDepends" name
+           || name == "buildDepends"
+        then deps
+        else [])
+      cabalDeps
+  );
+  ghcWithDeps = haskellPackages.ghcWithPackages (_: haskellDeps);
+
+  drv = drv1.overrideDerivation (old: {
       src = builtins.filterSource
         (path: type:
           (type != "directory" || baseNameOf path != ".git")
           && (type != "symlink" || baseNameOf path != "result"))
         ./.;
       preBuild = buildExports;
-      buildInputs = oldAttrs.buildInputs ++ deps;
+      buildInputs = old.buildInputs ++ deps;
+      nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ pkgs.bash ];
+      postCheck = (old.postCheck or "") + buildExports + ''
+        entangled tangle
+        PATH=${ghcWithDeps}/bin:$PATH bash ./readme-samples/run-samples.sh
+      '';
   });
-
-  entangled-cli = import ../../nix/entangled.nix { };
 
   env = haskellPackages.shellFor {
     packages = p: with p; [
@@ -68,7 +86,6 @@ let
       cabal-install
       pkgs.ghcid
       pkgs.cabal2nix
-      entangled-cli
     ];
 
     withHoogle = withHoogle;

@@ -5,18 +5,24 @@
 
 let
 
-  deps = [
-    pkgs.python3Packages.mypy
-    pkgs.python3Packages.pytest
-    pkgs.python3Packages.hypothesis
-    pkgs.python3Packages.autopep8
-    pkgs.python3Packages.build
-    pkgs.python3Packages.setuptools
-    pkgs.python3Packages.twine
+  deps = with pkgs; [
+    which
+    entangled
+    # ...
+  ];
+
+  pythonDeps = with pkgs.python3Packages; [
+    mypy
+    pytest
+    hypothesis
+    autopep8
+    build
+    setuptools
+    twine
   ];
 
   customPython = pkgs.python3.buildEnv.override {
-    extraLibs = deps;
+    extraLibs = pythonDeps;
   };
 
   code-generator = import ../../code-generator/default.nix { inShell = false; };
@@ -34,7 +40,8 @@ let
     name = "libasterix";
     src = ./.;
     pyproject = true;
-    propagatedBuildInputs = deps;
+    propagatedBuildInputs = deps ++ pythonDeps;
+    nativeBuildInputs = [ pkgs.bash ];
     nativeCheckInputs = [
       pkgs.python3Packages.mypy
       pkgs.python3Packages.pytest
@@ -43,6 +50,9 @@ let
       runHook preCheck
       pytest
       runHook postCheck
+      ${pkgs.entangled}/bin/entangled tangle
+      patchShebangs ./readme-samples/run-samples.sh
+      ./readme-samples/run-samples.sh
     '';
     postInstall = ''
       currDir=$(pwd)
@@ -52,14 +62,11 @@ let
     '';
   };
 
-  entangled-cli = import ../../nix/entangled.nix { };
-
   env = pkgs.stdenv.mkDerivation rec {
     name = "python-environment";
-    buildInputs = [
+    buildInputs = deps ++ [
       customPython
       code-generator
-      entangled-cli
     ];
     LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
     shellHook = ''
