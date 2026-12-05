@@ -69,18 +69,13 @@ exit # from nix-shell
 ## Running examples from README.md file
 
 The `README.md` file contain examples, which can be extracted and tested.
-Unfortunately the `entangled` tool is not yet part of `nix` (see:
-<https://github.com/entangled/entangled.py/issues/64>), so the process to
-install the tool and check the examples is currently manual:
+
+> Note: Automatic check during nix-build is currently disabled (very slow).
 
 ```bash
 nix-shell
-entangled tangle                        # extract code snippets from README.md
-./readme-samples/run-samples.sh         # run all samples
-
-# or monitor README.md file and re-run samples automatically
-echo README.md | entr sh -c \
-    'clear && date && entangled tangle && ./readme-samples/run-samples.sh'
+entangled tangle                    # extract code snippets from README.md
+./readme-samples/run-samples.sh     # run all samples
 
 exit # from nix-shell
 ```
