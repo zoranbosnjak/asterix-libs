@@ -1,3 +1,4 @@
 readme-samples/*.hs
 .entangled/
+dist-newstyle/
 
